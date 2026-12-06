@@ -40,10 +40,11 @@ single plan.
   ahead. No second round unless a fix changed the plan's scope.
 - `full`: the LOOP below, up to `MAX_ROUNDS` rounds.
 
-**MODEL:** do not hard-code a model name in this rule. The reviewer uses whatever model is set in the
-user's Codex config (`~/.codex/config.toml`, key `model`). To pin one for a run, add
-`-m <model-id>` to the command in step 2; take the id from OpenAI's current Codex models page, since
-names change. **Check what actually ran:** `codex exec` prints a header with a `model:` line. A model
+**MODEL:** no model name is hard-coded in this rule.
+`CODEX_REVIEW_MODEL = default`  ← `default` means the model set in the user's Codex config
+(`~/.codex/config.toml`, key `model`). If the installer set an id here instead, add `-m <that id>` to
+the command in step 2. Take ids from OpenAI's current Codex models page, since names change.
+**Check what actually ran:** `codex exec` prints a header with a `model:` line. A model
 name that does not exist can silently fall back to a different model, possibly a more expensive one,
 so read that line, and put that model name in the receipt, not the one you asked for.
 

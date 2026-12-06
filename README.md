@@ -65,7 +65,9 @@ Then check it, and start a **new** session in either tool:
 ```
 
 `--check` changes nothing and calls no model. It confirms both blocks are installed and current,
-both CLIs are on your PATH, and both still support every flag the rules use.
+both CLIs are on your PATH, both still support every flag the rules use, and which model each
+reviewer will use (it fails if your Codex model name is not one your Codex lists). Add `--probe` to
+also make one tiny Codex call and confirm the model that really runs; see *Change the model*.
 
 **Already have your own cross-check rule** (a "Cross-Check" heading you wrote yourself in
 `CLAUDE.md` / `AGENTS.md`)? On a first install the installer leaves that file alone rather than add
@@ -102,20 +104,38 @@ done by a fresh Claude subagent that did not write the plan (or a fresh self-rev
 subagent is available), and the receipt says it ran **single-vendor**. The check is never silently
 skipped.
 
-## Models
+## Change the model
 
-The rules do **not** hard-code a model name, so they do not go stale when a model is renamed.
+The rules do **not** hard-code a model name, so they do not go stale when a model is renamed. Each
+side uses its own default until you pin one.
 
-- **Codex reviewer:** uses the `model` set in `~/.codex/config.toml`. To pin one for a run, pass
-  `-m <model-id>` to `codex exec`. Take the id from OpenAI's current Codex models page.
-- **Claude reviewer:** uses your Claude Code default. To pin one, pass `--model <alias-or-full-name>`
-  to `claude -p`. An alias like `opus` or `sonnet` follows the latest model of that family; a full
-  model name pins one version. `claude --help` lists what is accepted.
-- **Check what actually ran.** `codex exec` prints a header with a `model:` line. A model name that
-  does not exist can **silently fall back to a different model, possibly a more expensive one**, with
-  no error. After you change `model`, run one tiny `echo "Reply OK" | codex exec --sandbox read-only
-  --skip-git-repo-check -` and read that `model:` line. The receipt should name the model the tool
-  reported, not the one you asked for.
+**Codex reviewer** (the one Claude calls):
+- Everywhere: set `model = "<model-id>"` at the top of `~/.codex/config.toml`. This also changes
+  your normal Codex model.
+- Only for the cross-check: `./install.sh --codex-model <model-id>` writes the id into the rule,
+  and the rule then adds `-m <model-id>` to `codex exec`. `./install.sh --codex-model default` removes it.
+- Take ids from OpenAI's current Codex models page, or run `codex debug models` to list what your
+  installed Codex knows.
+
+**Claude reviewer** (the one Codex calls):
+- Everywhere: your Claude Code default (the `/model` command, or `model` in your Claude Code settings).
+- Only for the cross-check: `./install.sh --claude-model <alias-or-full-name>`. The rule then adds
+  `--model <value>` to `claude -p`. An alias like `opus` or `sonnet` follows the latest model of that
+  family; a full name pins one version. `claude --help` lists what is accepted.
+
+**The installer asks.** On a terminal, `./install.sh` shows the model each side will use and lets you
+press Enter to keep it or type another id (a Codex id that your Codex does not list needs a yes).
+With no terminal (for example `curl ... | bash`) or with `--yes`, it only prints the models and
+changes nothing; use the `--codex-model` / `--claude-model` flags above to pin.
+
+**See which model actually ran.**
+- `./install.sh --check` prints the model each side will use, and fails if the Codex model name is
+  not in your Codex's model list.
+- `./install.sh --check --probe` also makes ONE tiny Codex call and compares the `model:` line it
+  prints with what you configured. A different model means a name that does not exist silently fell
+  back to something else, possibly a pricier model.
+- By hand: `echo "Reply OK" | codex exec --sandbox read-only --skip-git-repo-check -` and read the
+  `model:` line in the header. The receipt should name that model, not the one you asked for.
 
 ## How it behaves
 
@@ -223,7 +243,7 @@ guaranteed machinery. What to expect:
 |---|---|---|
 | Other CLI **not installed** | Falls back to single-vendor self-review | Receipt says `single-vendor` |
 | Other CLI **not logged in / errors / out of allowance** | Retries once, then single-vendor fallback | Receipt says `single-vendor` |
-| **Model name in your config does not exist** | Codex can silently use a different model instead of failing | The `model:` line in `codex exec` output differs from what you set |
+| **Model name in your config does not exist** | Codex can silently use a different model instead of failing | `./install.sh --check` fails; `--check --probe` shows the `model:` line differs from what you set |
 | Reviewer **hangs** | The #1 cause (Codex waiting on stdin) is fixed by feeding the prompt from a file. Otherwise the rule tells the assistant to use a 10-minute shell timeout, then treat a timeout as a failed round → fallback | Receipt says `single-vendor` (may be slow) |
 | Review **cut off at 2 minutes** | Claude Code's Bash tool defaults to a 2-minute limit; the rule tells Claude to use the 10-minute maximum, since real reviews take 1–10 minutes | Normal receipt |
 | Run **outside a git repo** | `--skip-git-repo-check` is always passed (harmless in a read-only sandbox) | Normal receipt |
@@ -242,8 +262,8 @@ guaranteed machinery. What to expect:
   sandbox/approval mode that allows escalation.
 - **The reviewer ran on a model you did not choose, or usage is draining fast.** Look at the
   `model:` line `codex exec` prints. If it is not the model in `~/.codex/config.toml`, that name is
-  probably wrong or retired and Codex fell back. Fix the name, then re-check with a one-line run (see
-  *Models*).
+  probably wrong or retired and Codex fell back. Fix the name, then run `./install.sh --check --probe`
+  (see *Change the model*).
 - **Still `single-vendor` and the terminal test also fails?** The flags in the rule files may be
   stale for your CLI version. Check them against `codex --help` / `claude --help` and update the
   `codex exec …` / `claude -p …` lines in `~/.claude/CLAUDE.md` / `~/.codex/AGENTS.md`.

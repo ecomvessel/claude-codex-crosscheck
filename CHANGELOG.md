@@ -17,4 +17,10 @@
 - Re-checked on `claude` 2.1.337 and `codex` 0.167.1: every flag the rules use still exists
   (`--sandbox read-only`, `--skip-git-repo-check`, prompt from stdin with `-`, `--print`, `--tools`,
   `--permission-mode`, `--strict-mcp-config`). The self-test and `--check` pass.
+- The installer now shows the model each reviewer will use and, on a terminal, asks you to keep it
+  or pick another. With no terminal or `--yes` it only prints. New flags: `--codex-model`,
+  `--claude-model`, `--yes`. A pin is stored in the installed block and survives re-runs.
+- `--check` now lists the models and fails when the Codex model name is not in your Codex's model
+  list (`codex debug models`). New `--check --probe` makes one tiny Codex call and fails if the model
+  it reports differs from the one configured (the silent-fallback case).
 - Installed blocks are now outdated: re-run `./install.sh` to pick up this version.

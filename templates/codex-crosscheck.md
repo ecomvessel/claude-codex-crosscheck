@@ -39,10 +39,11 @@ single plan.
   ahead. No second round unless a fix changed the plan's scope.
 - `full`: the LOOP below, up to `MAX_ROUNDS` rounds.
 
-**MODEL:** do not hard-code a model name in this rule. The reviewer uses the default model of the
-user's Claude Code setup. To pin one for a run, add `--model <alias-or-full-name>` to the command in
-step 2 (an alias such as `opus` or `sonnet` follows the latest model of that family; a full name
-pins one version; `claude --help` lists what is accepted). Name the model you used in the receipt.
+**MODEL:** no model name is hard-coded in this rule.
+`CLAUDE_REVIEW_MODEL = default`  ← `default` means the default model of the user's Claude Code setup.
+If the installer set a value here instead, add `--model <that value>` to the command in step 2 (an
+alias such as `opus` or `sonnet` follows the latest model of that family; a full name pins one
+version; `claude --help` lists what is accepted). Name the model you used in the receipt.
 
 **HOW:** run non-interactively, review-only — Claude may read, never write. Three steps:
 1. **Write the review prompt to a NEW temp file with your file-writing tool** (e.g.

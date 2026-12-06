@@ -5,6 +5,7 @@
 set -u
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+unset CODEX_HOME CLAUDE_CONFIG_DIR ANTHROPIC_MODEL   # the tests use a throwaway HOME, never yours
 PASS=0; FAIL=0
 
 ok()   { PASS=$((PASS+1)); echo "  ok   $1"; }
@@ -146,7 +147,15 @@ run_install >/dev/null; out="$(run_install)"; rc=$?
 # --check : uses stub CLIs so it never calls a real model
 mkdir -p "$SB/bin"
 printf '#!/bin/sh\necho "-p, --print --tools --permission-mode --strict-mcp-config"\n' > "$SB/bin/claude"
-printf '#!/bin/sh\necho "--sandbox --skip-git-repo-check"\n' > "$SB/bin/codex"
+# the codex stub also answers `codex debug models` (a tiny catalog) and a probe run (`... -` on stdin)
+cat > "$SB/bin/codex" <<'STUB'
+#!/bin/sh
+case " $* " in
+  *" debug models "*) printf '{"models":[{"slug":"model-a"},{"slug":"model-b"}]}\n' ;;
+  *" --help "*) echo "--sandbox --skip-git-repo-check" ;;
+  *" - "*) cat >/dev/null; echo "model: ${STUB_REPORTED-model-a}"; echo OK ;;
+esac
+STUB
 chmod +x "$SB/bin/claude" "$SB/bin/codex"
 run_check() { HOME="$SB/home" PATH="$SB/bin:$PATH" "$BASH" "$REPO/install.sh" --check 2>&1; }
 rm -rf "${SB:?}/home"; mkdir -p "$SB/home"
@@ -166,6 +175,94 @@ before="$(find "$SB/home" -type f | sort | xargs cat | cksum)"
 run_check >/dev/null
 after="$(find "$SB/home" -type f | sort | xargs cat | cksum)"
 [ "$before" = "$after" ] && ok "[check] writes nothing" || bad "[check] writes nothing"
+
+# ---------- reviewer models: pin, show, ask, and the silent-fallback check ----------
+# (the stubs above were rewritten by earlier tests; put the full codex stub and a good claude stub back)
+cat > "$SB/bin/codex" <<'STUB'
+#!/bin/sh
+case " $* " in
+  *" debug models "*) printf '{"models":[{"slug":"model-a"},{"slug":"model-b"}]}\n' ;;
+  *" --help "*) echo "--sandbox --skip-git-repo-check" ;;
+  *" - "*) cat >/dev/null; echo "model: ${STUB_REPORTED-model-a}"; echo OK ;;
+esac
+STUB
+printf '#!/bin/sh\necho "-p, --print --tools --permission-mode --strict-mcp-config"\n' > "$SB/bin/claude"
+chmod +x "$SB/bin/claude" "$SB/bin/codex"
+run_check_p() { HOME="$SB/home" PATH="$SB/bin:$PATH" "$@" "$BASH" "$REPO/install.sh" --check --probe 2>&1; }
+codex_cfg() { mkdir -p "$SB/home/.codex"; printf 'model = "%s"\nmodel_reasoning_effort = "high"\n[profiles.x]\nmodel = "ignored"\n' "$1" > "$SB/home/.codex/config.toml"; }
+run_install_p() { HOME="$SB/home" PATH="$SB/bin:$PATH" "$BASH" "$REPO/install.sh" "$@" 2>&1; }
+
+# non-interactive install prints the models and does not ask
+rm -rf "${SB:?}/home"; mkdir -p "$SB/home"; codex_cfg model-a
+out="$(run_install_p)"
+echo "$out" | grep -q "Codex reviewer  : model-a" && ok "[models] install shows the Codex model from config" || bad "[models] install shows the Codex model from config"
+echo "$out" | grep -q "Not asking" && ok "[models] non-interactive install does not ask" || bad "[models] non-interactive install does not ask"
+check "[models] default block has no pin"  grep -q '^`CODEX_REVIEW_MODEL = default`' "$SB/home/.claude/CLAUDE.md"
+
+# --codex-model / --claude-model pin, survive a plain re-run, and --check does not call them outdated
+out="$(run_install_p --codex-model model-b --claude-model opus)"
+check "[models] --codex-model written into the Claude rule"  grep -q '^`CODEX_REVIEW_MODEL = model-b`' "$SB/home/.claude/CLAUDE.md"
+check "[models] --claude-model written into the Codex rule"  grep -q '^`CLAUDE_REVIEW_MODEL = opus`' "$SB/home/.codex/AGENTS.md"
+run_install_p >/dev/null
+check "[models] a plain re-run keeps the pin"  grep -q '^`CODEX_REVIEW_MODEL = model-b`' "$SB/home/.claude/CLAUDE.md"
+out="$(run_check)"; rc=$?
+[ $rc -eq 0 ] && ok "[models] --check accepts a pinned block as current" || bad "[models] --check accepts a pinned block as current (rc=$rc): $out"
+echo "$out" | grep -q "Codex reviewer  : model-b  (pinned in the rule)" && ok "[models] --check shows the pinned model" || bad "[models] --check shows the pinned model"
+run_install_p --codex-model default >/dev/null
+check "[models] --codex-model default removes the pin"  grep -q '^`CODEX_REVIEW_MODEL = default`' "$SB/home/.claude/CLAUDE.md"
+
+# unusable ids are refused and nothing is written
+before="$(cat "$SB/home/.claude/CLAUDE.md")"
+for bad_id in 'a b' '-x' 'x;rm' '$(id)'; do
+  out="$(run_install_p --codex-model "$bad_id")"; rc=$?
+  [ $rc -ne 0 ] && ok "[models] refuses model id '$bad_id'" || bad "[models] refuses model id '$bad_id'"
+done
+[ "$before" = "$(cat "$SB/home/.claude/CLAUDE.md")" ] && ok "[models] refused ids change nothing" || bad "[models] refused ids change nothing"
+out="$(run_install_p --codex-model)"; rc=$?
+[ $rc -ne 0 ] && ok "[models] --codex-model without a value refused" || bad "[models] --codex-model without a value refused"
+out="$(run_install_p --check --codex-model model-a)"; rc=$?
+[ $rc -ne 0 ] && ok "[models] model flags refused with --check" || bad "[models] model flags refused with --check"
+out="$(run_install_p --probe)"; rc=$?
+[ $rc -ne 0 ] && ok "[models] --probe refused without --check" || bad "[models] --probe refused without --check"
+
+# interactive install asks, Enter keeps, a typed id pins, an unknown Codex id needs a yes
+rm -rf "${SB:?}/home"; mkdir -p "$SB/home"; codex_cfg model-a
+out="$(printf 'model-b\nsonnet\n' | CCX_ASSUME_TTY=1 run_install_p)"
+check "[ask] typed Codex id pinned"   grep -q '^`CODEX_REVIEW_MODEL = model-b`' "$SB/home/.claude/CLAUDE.md"
+check "[ask] typed Claude id pinned"  grep -q '^`CLAUDE_REVIEW_MODEL = sonnet`' "$SB/home/.codex/AGENTS.md"
+rm -rf "${SB:?}/home"; mkdir -p "$SB/home"; codex_cfg model-a
+out="$(printf '\n\n' | CCX_ASSUME_TTY=1 run_install_p)"
+check "[ask] Enter keeps the default (Codex)"   grep -q '^`CODEX_REVIEW_MODEL = default`' "$SB/home/.claude/CLAUDE.md"
+check "[ask] Enter keeps the default (Claude)"  grep -q '^`CLAUDE_REVIEW_MODEL = default`' "$SB/home/.codex/AGENTS.md"
+rm -rf "${SB:?}/home"; mkdir -p "$SB/home"; codex_cfg model-a
+out="$(printf 'nope-9\nn\n\n' | CCX_ASSUME_TTY=1 run_install_p)"
+echo "$out" | grep -q "not in this Codex's model list" && ok "[ask] warns about a Codex id Codex does not list" || bad "[ask] warns about a Codex id Codex does not list"
+check "[ask] declining the unknown id keeps the old value"  grep -q '^`CODEX_REVIEW_MODEL = default`' "$SB/home/.claude/CLAUDE.md"
+rm -rf "${SB:?}/home"; mkdir -p "$SB/home"; codex_cfg model-a
+out="$(printf 'nope-9\ny\n\n' | CCX_ASSUME_TTY=1 run_install_p)"
+check "[ask] confirming the unknown id pins it"  grep -q '^`CODEX_REVIEW_MODEL = nope-9`' "$SB/home/.claude/CLAUDE.md"
+out="$(printf 'model-b\n\n' | CCX_ASSUME_TTY=1 run_install_p --yes)"
+echo "$out" | grep -q "Not asking" && ok "[ask] --yes never asks" || bad "[ask] --yes never asks"
+
+# --check: a configured Codex model Codex does not list is a problem (the silent-fallback gotcha)
+rm -rf "${SB:?}/home"; mkdir -p "$SB/home"; run_install_p >/dev/null
+codex_cfg model-a
+out="$(run_check)"; rc=$?
+[ $rc -eq 0 ] && echo "$out" | grep -q "is in this Codex's model list" && ok "[check] known Codex model passes" || bad "[check] known Codex model passes (rc=$rc)"
+codex_cfg gpt-typo
+out="$(run_check)"; rc=$?
+[ $rc -ne 0 ] && echo "$out" | grep -q "not in this Codex's model list" && ok "[check] unknown Codex model is flagged" || bad "[check] unknown Codex model is flagged (rc=$rc)"
+# --probe: a run that reports a different model than configured is a problem; a match passes
+codex_cfg model-a
+out="$(STUB_REPORTED=model-a run_check_p env)"; rc=$?
+[ $rc -eq 0 ] && echo "$out" | grep -q "Probe run: Codex reported model 'model-a'" && ok "[probe] matching model passes" || bad "[probe] matching model passes (rc=$rc): $out"
+out="$(STUB_REPORTED=model-b run_check_p env)"; rc=$?
+[ $rc -ne 0 ] && echo "$out" | grep -q "silent-fallback" && ok "[probe] a different reported model is flagged" || bad "[probe] a different reported model is flagged (rc=$rc)"
+out="$(STUB_REPORTED='' run_check_p env)"; rc=$?
+[ $rc -ne 0 ] && ok "[probe] a run reporting no model is flagged" || bad "[probe] a run reporting no model is flagged"
+# without --probe no model is ever called
+out="$(STUB_REPORTED=model-b run_check)"; echo "$out" | grep -q "Probe run" && bad "[check] no probe without --probe" || ok "[check] no probe without --probe"
+rm -rf "${SB:?}/home"; mkdir -p "$SB/home"; run_install_p >/dev/null
 
 # someone running their OWN hand-written rule is told so, not told to "run ./install.sh"
 printf '#!/bin/sh\necho "--sandbox --skip-git-repo-check"\n' > "$SB/bin/codex"
