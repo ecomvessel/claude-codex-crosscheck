@@ -44,6 +44,10 @@ check "[codex tmpl] no claude -p command uses --allowedTools"                   
 check "[both tmpl] prompt opens with the reviewer line (recursion guard)"         bash -c "grep -q 'You are the cross-check REVIEWER' '$CT' && grep -q 'You are the cross-check REVIEWER' '$XT'"
 check "[both tmpl] heredoc fallback demands a fresh, unique delimiter"           bash -c "grep -q 'appears nowhere in the prompt' '$CT' && grep -q 'appears nowhere in the prompt' '$XT'"
 check "[both tmpl] no fixed heredoc delimiter left in the commands"               bash -c "! grep -qF \"<<'CROSSCHECK_EOF'\" '$CT' && ! grep -qF \"<<'CROSSCHECK_EOF'\" '$XT'"
+check "[both tmpl] says when NOT to run it (not every diff)"                      bash -c "grep -q 'WHEN it does NOT fire' '$CT' && grep -q 'WHEN it does NOT fire' '$XT'"
+check "[both tmpl] has light and full modes"                                      bash -c "grep -q 'CROSSCHECK_MODE' '$CT' && grep -q 'CROSSCHECK_MODE' '$XT'"
+check "[claude tmpl] tells Claude to check which model codex actually ran"        grep -q 'model:' "$CT"
+check "[both tmpl] no hard-coded model names"                                     bash -c "! grep -qiE 'gpt-[0-9]|claude-(opus|sonnet|haiku|fable)-[0-9]' '$CT' '$XT'"
 check "[both tmpl] says to delete the prompt file afterwards"                     bash -c "grep -q 'Delete the file afterwards' '$CT' && grep -q 'Delete the file afterwards' '$XT'"
 
 # ---------- install.sh behavior in a sandbox HOME ----------

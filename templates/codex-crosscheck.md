@@ -21,10 +21,28 @@ your findings. This prevents an infinite reviewer-reviews-the-reviewer loop.
 
 **WHEN it fires (the trigger = "danger or design"):** before implementing any plan that touches
 production, customer data, DB migrations, auth, payments, or credentials — OR that designs the
-architecture of a new system. Everything smaller: a fresh self-review pass is enough. When in doubt
+architecture of a new system, OR is a large multi-person or multi-project plan. When in doubt
 whether a plan qualifies, it qualifies. Note: on a repo where *most* work is production/customer-data,
 this fires often by design — if that's too much, the user can say "high only" for the session to
 narrow the trigger and cut spend.
+
+**WHEN it does NOT fire:** it reviews the PLAN, before building. It is not for every diff, every
+commit, or routine changes (small fixes, copy edits, styling, docs, tests, known runbooks). For
+those, a fresh self-review pass is enough. Each review is a full agent run on the other vendor's
+bill, and hundreds of them can use up a weekly allowance in days. Never run it in a loop over many
+small changes. If you are about to start many reviews in a row, stop and say so first.
+
+**MODE:** `CROSSCHECK_MODE = full`  ← `full` or `light`. The user can say "light cross-check" for a
+single plan.
+- `light`: ONE reviewer pass, no loop, about 15 minutes or 20 tool calls, report up to 5 findings at
+  MEDIUM and up. You fix the plan for each finding you accept, say why for any you reject, and go
+  ahead. No second round unless a fix changed the plan's scope.
+- `full`: the LOOP below, up to `MAX_ROUNDS` rounds.
+
+**MODEL:** do not hard-code a model name in this rule. The reviewer uses the default model of the
+user's Claude Code setup. To pin one for a run, add `--model <alias-or-full-name>` to the command in
+step 2 (an alias such as `opus` or `sonnet` follows the latest model of that family; a full name
+pins one version; `claude --help` lists what is accepted). Name the model you used in the receipt.
 
 **HOW:** run non-interactively, review-only — Claude may read, never write. Three steps:
 1. **Write the review prompt to a NEW temp file with your file-writing tool** (e.g.
@@ -69,7 +87,7 @@ Only fall back to single-vendor if it still fails when run unsandboxed.
 pieces; no style nitpicks). The user can say "check everything" or "high only" on any single plan to
 override. State the floor in the prompt so low findings are never generated.
 
-**LOOP — up to `MAX_ROUNDS` rounds (default 6), stop early:** Claude reviews → you fix the plan →
+**LOOP (`full` mode), up to `MAX_ROUNDS` rounds (default 6), stop early:** Claude reviews → you fix the plan →
 resubmit. Exit the moment Claude returns no findings at/above the floor.
 `MAX_ROUNDS = 6`  ← the round budget. Lower to 4 to save money, raise if you want more back-and-forth.
 - When you reach `MAX_ROUNDS` still not clean: **STOP AND ASK the user** — summarize the unresolved
@@ -81,13 +99,14 @@ resubmit. Exit the moment Claude returns no findings at/above the floor.
   to make the reviewer go quiet (flag the disagreement instead).
 
 **FALLBACK:** if `claude` is missing, genuinely unauthenticated (see the Keychain gotcha above —
-verify outside the sandbox before concluding this), or hangs/errors twice (one retry, then give
-up) → run the adversarial review yourself in a separate fresh pass and SAY the cross-check ran
-single-vendor in the receipt. Do not silently skip the check.
+verify outside the sandbox before concluding this), out of usage allowance, or hangs/errors twice
+(one retry, then give up) → run the adversarial review yourself in a separate fresh pass and SAY the
+cross-check ran single-vendor in the receipt. Do not silently skip the check.
 
 **RECEIPT — show what actually happened (a self-report, not proof):** whenever a plan is presented or
 a build begins after a cross-check, state it visibly in ONE line, and name which mode ran:
-- real cross-check: `🔁 Cross-check: Claude reviewed — 2 rounds, 3 findings fixed, verdict clean.`
+- real cross-check: `🔁 Cross-check: Claude reviewed: 2 rounds, 3 findings fixed, verdict clean.`
+- light mode:      `🔁 Cross-check: Claude reviewed: light, 1 pass, 2 findings fixed.`
 - fallback:        `🔁 Cross-check: single-vendor (Claude unavailable) — self-reviewed, verdict clean.`
 - not applicable:  `Cross-check: not required` (plan below the danger threshold).
 Be honest: this receipt is *you reporting on yourself* — it is not cryptographic proof the review

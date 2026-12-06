@@ -20,7 +20,9 @@ second-vendor reviewer, without you copy-pasting anything between them.
 - [Claude Code](https://claude.com/claude-code) installed and logged in (`claude`)
 - [Codex CLI](https://developers.openai.com/codex/cli) installed and logged in (`codex`)
 
-Last tested end to end on 2026-10-15 against **`claude` 2.1.300** and **`codex` 0.160.1** on macOS.
+Last tested on 2026-12-06 against **`claude` 2.1.337** and **`codex` 0.167.1** on macOS: the
+self-test passes, `./install.sh --check` passes, and a one-line `codex exec --sandbox read-only
+--skip-git-repo-check -` run (prompt on stdin) answered normally.
 The rules call each CLI with specific flags (`codex exec --sandbox read-only …`,
 `claude -p --tools Read,Grep,Glob --permission-mode plan …`); if a future version renames a flag,
 `./install.sh --check` tells you, and **Troubleshooting** below says what to do. The Codex→Claude direction also assumes Codex
@@ -70,11 +72,57 @@ both CLIs are on your PATH, and both still support every flag the rules use.
 a second rule that disagrees with yours. Delete or rename your section and re-run, or use
 `./install.sh --force`. Once this block is in a file, plain re-runs always update it.
 
+## When to use it, and when not
+
+It reviews a **plan, before you build**. It is not a per-diff linter.
+
+**Use it on:**
+- plans that touch production, customer data, DB migrations, auth, payments, or credentials
+- plans that design a new system or its architecture
+- large plans that span several people or several projects
+
+**Do not use it on:**
+- every diff or commit, or small and routine changes (typos, copy, styling, docs, tests, known
+  runbooks). A fresh-context self-review is enough for those.
+- loops or batches that start many reviews in a row. Every review is a full agent run on the other
+  vendor's bill. In one real case, about 400 reviews used up a week's Codex allowance in 2 days.
+
+**Two modes.** Set `CROSSCHECK_MODE` in the installed block (or say "light cross-check" for one plan):
+
+| Mode | What happens | Good for |
+|---|---|---|
+| `full` (default) | Review, fix, resubmit. Up to `MAX_ROUNDS` rounds (default 6), stops as soon as the reviewer is clean, asks you at the cap. | Production, money, auth, anything hard to undo |
+| `light` | One reviewer pass, no loop. About 15 minutes or 20 tool calls, up to 5 findings at MEDIUM and up. The author fixes what it accepts, explains what it rejects, and goes ahead. | Design plans, big plans, tight budgets |
+
+**Severity floor.** The default is MEDIUM and up (real flaws and missing pieces, no style nitpicks).
+Say "high only" to narrow it further and cut tokens, or "check everything" to widen it.
+
+**Fallback.** If the other CLI is missing, errors twice, or is out of usage allowance, the review is
+done by a fresh Claude subagent that did not write the plan (or a fresh self-review pass where no
+subagent is available), and the receipt says it ran **single-vendor**. The check is never silently
+skipped.
+
+## Models
+
+The rules do **not** hard-code a model name, so they do not go stale when a model is renamed.
+
+- **Codex reviewer:** uses the `model` set in `~/.codex/config.toml`. To pin one for a run, pass
+  `-m <model-id>` to `codex exec`. Take the id from OpenAI's current Codex models page.
+- **Claude reviewer:** uses your Claude Code default. To pin one, pass `--model <alias-or-full-name>`
+  to `claude -p`. An alias like `opus` or `sonnet` follows the latest model of that family; a full
+  model name pins one version. `claude --help` lists what is accepted.
+- **Check what actually ran.** `codex exec` prints a header with a `model:` line. A model name that
+  does not exist can **silently fall back to a different model, possibly a more expensive one**, with
+  no error. After you change `model`, run one tiny `echo "Reply OK" | codex exec --sandbox read-only
+  --skip-git-repo-check -` and read that `model:` line. The receipt should name the model the tool
+  reported, not the one you asked for.
+
 ## How it behaves
 
 - **Trigger = "danger or design."** It fires before any plan that touches production, customer
-  data, DB migrations, auth, payments, or credentials — or that designs a brand-new system.
-  Routine edits skip it. When in doubt, it treats the plan as qualifying.
+  data, DB migrations, auth, payments, or credentials, or that designs a brand-new system, or is a
+  large multi-person or multi-project plan. Routine edits skip it. When in doubt, it treats the
+  plan as qualifying.
 - **Review-only.** The reviewer can read your code and the plan but cannot write, commit, or deploy.
   The two directions enforce this differently: Codex runs in a real OS **sandbox** (`--sandbox
   read-only`), while Claude is given **only read tools** (`--tools Read,Grep,Glob`, plus
@@ -87,7 +135,7 @@ a second rule that disagrees with yours. Delete or rename your section and re-ru
   it. Plan text in a command line can execute (backticks, `$`), so this matters. It also fixes the
   classic hang where `codex exec` waits forever on an open stdin (`Reading additional input from
   stdin...`, zero output).
-- **Loops, then asks — default up to 6 rounds.** Reviewer finds issues → author fixes → resubmit →
+- **Loops, then asks. Default up to 6 rounds (full mode; light mode is one pass).** Reviewer finds issues → author fixes → resubmit →
   repeat until clean. Most plans settle in 1–2 rounds. If the two models still disagree at the cap, it
   **stops and asks you** ("still disagreeing after 6 — run 2 more, or you decide?") rather than looping
   forever or spending silently. The cap is one editable number (`MAX_ROUNDS`, default 6) in each rule —
@@ -100,9 +148,9 @@ a second rule that disagrees with yours. Delete or rename your section and re-ru
   print it without having actually run the other tool. It's a strong convention and a useful tripwire,
   not cryptographic proof the review happened. If you need certainty on a given check, watch for the
   actual `codex exec` / `claude -p` call, or ask to see the reviewer's raw output.
-- **Graceful fallback.** If the other CLI is missing or errors out, the assistant runs the
-  adversarial review itself in a fresh pass and tells you it went single-vendor. It never silently
-  skips the check.
+- **Graceful fallback.** If the other CLI is missing, errors out, or is out of allowance, the
+  assistant runs the adversarial review in a fresh pass (a fresh Claude subagent where it can spawn
+  one) and tells you it went single-vendor. It never silently skips the check.
 
 ## What it costs
 
@@ -119,7 +167,8 @@ clear-eyed about what that costs — this is not a one-line API call:
   your Anthropic usage. There is no single combined meter.
 - **It fires often for prod-heavy work.** The trigger is "danger or design, and when in doubt it
   qualifies" — so if most of your work touches production/customer-data, expect it to fire a lot. Say
-  "high only" for a session to narrow it, or lower `MAX_ROUNDS`, to control spend.
+  "high only" for a session to narrow it, switch to `light` mode, or lower `MAX_ROUNDS`, to control
+  spend. Do not run it on every diff: that is the fastest way to burn a weekly allowance.
 - **No built-in per-check meter.** A precise number isn't cleanly available (raw logs are inflated by
   cache re-reads). For a real figure on the Claude side, run its review with `--output-format json`
   and read `total_cost_usd` / `usage`.
@@ -173,7 +222,8 @@ guaranteed machinery. What to expect:
 | Situation | What happens | What you'll see |
 |---|---|---|
 | Other CLI **not installed** | Falls back to single-vendor self-review | Receipt says `single-vendor` |
-| Other CLI **not logged in / errors** | Retries once, then single-vendor fallback | Receipt says `single-vendor` |
+| Other CLI **not logged in / errors / out of allowance** | Retries once, then single-vendor fallback | Receipt says `single-vendor` |
+| **Model name in your config does not exist** | Codex can silently use a different model instead of failing | The `model:` line in `codex exec` output differs from what you set |
 | Reviewer **hangs** | The #1 cause (Codex waiting on stdin) is fixed by feeding the prompt from a file. Otherwise the rule tells the assistant to use a 10-minute shell timeout, then treat a timeout as a failed round → fallback | Receipt says `single-vendor` (may be slow) |
 | Review **cut off at 2 minutes** | Claude Code's Bash tool defaults to a 2-minute limit; the rule tells Claude to use the 10-minute maximum, since real reviews take 1–10 minutes | Normal receipt |
 | Run **outside a git repo** | `--skip-git-repo-check` is always passed (harmless in a read-only sandbox) | Normal receipt |
@@ -190,6 +240,10 @@ guaranteed machinery. What to expect:
   line yourself in a plain terminal (works = it's the sandbox). The rule tells Codex to ask for
   approval to run the reviewer outside the sandbox in that case — approve it, or run Codex with a
   sandbox/approval mode that allows escalation.
+- **The reviewer ran on a model you did not choose, or usage is draining fast.** Look at the
+  `model:` line `codex exec` prints. If it is not the model in `~/.codex/config.toml`, that name is
+  probably wrong or retired and Codex fell back. Fix the name, then re-check with a one-line run (see
+  *Models*).
 - **Still `single-vendor` and the terminal test also fails?** The flags in the rule files may be
   stale for your CLI version. Check them against `codex --help` / `claude --help` and update the
   `codex exec …` / `claude -p …` lines in `~/.claude/CLAUDE.md` / `~/.codex/AGENTS.md`.
@@ -213,7 +267,8 @@ they coexist.
 
 ## Updating and removing
 
-- **Update:** re-run the installer. It replaces only its own block.
+- **Update:** re-run the installer. It replaces only its own block. After you pull a new version of
+  this repo, `./install.sh --check` reports an installed block as outdated until you do.
 - **Check:** `./install.sh --check` (or `curl -fsSL …/quick-install.sh | bash -s -- --check`). Run
   it after updating either CLI.
 - **Remove:** `./install.sh --uninstall` (or `curl -fsSL …/quick-install.sh | bash -s -- --uninstall`).
@@ -229,6 +284,7 @@ templates/codex-crosscheck.md    the block installed into ~/.codex/AGENTS.md
 install.sh                       installs / updates / --check / --uninstall
 quick-install.sh                 curl|bash wrapper that downloads + runs install.sh
 scripts/validate.sh              self-test CI runs on every push (macOS + Linux)
+CHANGELOG.md                     what changed, by date
 ```
 
 ## License
