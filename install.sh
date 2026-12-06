@@ -23,6 +23,11 @@
 #   ./install.sh              # install / update
 #   ./install.sh --force      # install even if a hand-written cross-check rule is already there
 #   ./install.sh --check      # read-only health check: blocks current? CLIs present? flags still valid?
+#                             # models: which one each reviewer uses, is the Codex name recognised?
+#   ./install.sh --check --probe   # also runs ONE tiny Codex call: it must answer, and its model must match
+#                             # --check exits 0 all good, 1 a problem, 2 something could not be verified
+#   ./install.sh --codex-model ID --claude-model ID   # pin the reviewer models ("default" = no pin)
+#   ./install.sh --yes        # never ask questions (also the behavior when there is no terminal)
 #   ./install.sh --uninstall  # remove only the managed block from both files
 #
 # This stacks cleanly on top of other instruction packs (e.g. claude-code-model-switch):
@@ -119,7 +124,7 @@ own_rule_heading() {
 
 # upsert <target_file> <template_file> <label>
 upsert() {
-  local target="$1" tmpl="$2" label="$3"
+  local target="$1" tmpl="$2" label="$3"   # tmpl = the rendered template (model pin filled in)
   mkdir -p "$(dirname "$target")"
   guard_regular "$target" "$label" || return 0
 
@@ -205,7 +210,9 @@ remove() {
 
 # ---------- --check : read-only health check (no API calls, writes nothing) ----------
 PROBLEMS=0
+WARNINGS=0
 problem() { PROBLEMS=$((PROBLEMS+1)); echo "✗ $1"; }
+warn() { WARNINGS=$((WARNINGS+1)); echo "⚠ $1"; }
 
 # extract_block <file> : print the first managed block (BEGIN..END lines included)
 extract_block() {
@@ -214,8 +221,8 @@ extract_block() {
        p && /^<!-- END claude-codex-crosscheck -->/ { exit }' "$1"
 }
 
-check_file() {  # <target> <template> <label>
-  local target="$1" tmpl="$2" label="$3"
+check_file() {  # <target> <template> <label> <pin variable>
+  local target="$1" tmpl="$2" label="$3" var="$4"
   if [ ! -e "$target" ] && [ ! -L "$target" ]; then
     problem "${label}: ${target} does not exist — not installed. Run ./install.sh"; return
   fi
@@ -231,6 +238,11 @@ check_file() {  # <target> <template> <label>
   fi
   blk="$(mktemp)"
   extract_block "$target" > "$blk"
+  # a model pin chosen at install time is part of the block, not a sign it is outdated
+  local pin exp
+  pin="$(sanitize_pin "$(block_pin "$target" "$var")")"
+  exp="$(mktemp)"
+  render_block "$tmpl" "$target" "$var" "$pin" > "$exp"
   local own="" has_own=0
   own="$(own_rule_heading "$stripped")" && has_own=1
   if [ ! -s "$blk" ] && [ "$has_own" -eq 1 ]; then
@@ -238,7 +250,7 @@ check_file() {  # <target> <template> <label>
     echo "    installer's block. Fine if that's on purpose; this tool won't check or change it."
   elif [ ! -s "$blk" ]; then
     problem "${label}: no cross-check block in ${target} — not installed. Run ./install.sh"
-  elif cmp -s "$blk" "$tmpl"; then
+  elif cmp -s "$blk" "$exp"; then
     echo "✓ ${label}: cross-check block in ${target} is current."
   else
     problem "${label}: the block in ${target} is outdated or was hand-edited. Re-run ./install.sh to refresh it."
@@ -246,7 +258,7 @@ check_file() {  # <target> <template> <label>
   if [ -s "$blk" ] && [ "$has_own" -eq 1 ]; then
     echo "⚠ ${label}: ${target} ALSO has a hand-written cross-check rule (\"${own}\") — two rules may disagree."
   fi
-  rm -f "$stripped" "$blk"
+  rm -f "$stripped" "$blk" "$exp"
 }
 
 check_cli() {  # <name> <help-command...> -- <required flag...>
@@ -271,46 +283,265 @@ check_cli() {  # <name> <help-command...> -- <required flag...>
   fi
 }
 
+# ---------- reviewer models: read, show, pin ----------
+CODEX_CONFIG="${CODEX_HOME:-${HOME}/.codex}/config.toml"
+CLAUDE_SETTINGS="${CLAUDE_CONFIG_DIR:-${HOME}/.claude}/settings.json"
+
+# valid_model_id <id> : letters, digits and . _ : / - only; never empty, never starting with "-"
+# (the id ends up inside a rule file and a shell command, so keep it boring)
+valid_model_id() {
+  case "$1" in
+    ""|-*|*[!A-Za-z0-9._:/-]*) return 1 ;;
+    *) return 0 ;;
+  esac
+}
+
+# sanitize_pin <id-or-empty> : print the id if usable, else "default"
+sanitize_pin() {
+  if [ -z "$1" ] || [ "$1" = default ] || ! valid_model_id "$1"; then printf 'default'; else printf '%s' "$1"; fi
+}
+
+# render_template <template or -> <NAME> <value> : print the template with the line
+# "`NAME = something`" set to "`NAME = value`". An empty value leaves the template as it is.
+render_template() {
+  awk -v var="$2" -v val="$3" '
+    BEGIN { needle = "`" var " = " }
+    val != "" && !done && index($0, needle) == 1 {
+      rest = substr($0, length(needle) + 1); i = index(rest, "`")
+      if (i > 0) { print needle val substr(rest, i); done = 1; next }
+    }
+    { print }' "$1"
+}
+
+# Settings a user may change inside the installed block, and that every re-run and --check carry over:
+# the reviewer model pin, CROSSCHECK_MODE (full|light) and MAX_ROUNDS (1-99). Anything else in the
+# block that differs from the template still counts as outdated or hand-edited.
+valid_mode() { case "$1" in full|light) return 0 ;; *) return 1 ;; esac; }
+valid_rounds() { case "$1" in [1-9]|[1-9][0-9]) return 0 ;; *) return 1 ;; esac; }
+
+# carried_setting <target file> <NAME> <validator> : the installed value if it is valid, else nothing
+carried_setting() {
+  local v; v="$(block_pin "$1" "$2")"
+  if [ -n "$v" ] && "$3" "$v"; then printf '%s' "$v"; fi
+}
+
+# render_block <template> <target file> <model variable> <model pin> : the template with the model
+# pin and the carried-over mode and round budget filled in
+render_block() {
+  local mode rounds
+  mode="$(carried_setting "$2" CROSSCHECK_MODE valid_mode)"
+  rounds="$(carried_setting "$2" MAX_ROUNDS valid_rounds)"
+  render_template "$1" "$3" "$4" | render_template - CROSSCHECK_MODE "$mode" | render_template - MAX_ROUNDS "$rounds"
+}
+
+# run_limited <seconds> <command...> : run with a time limit where one is available
+# (timeout or gtimeout, else perl's alarm; macOS has none of the first two by default)
+run_limited() {
+  local secs="$1"; shift
+  if command -v timeout >/dev/null 2>&1; then timeout "$secs" "$@"
+  elif command -v gtimeout >/dev/null 2>&1; then gtimeout "$secs" "$@"
+  elif command -v perl >/dev/null 2>&1; then perl -e 'alarm shift; exec @ARGV or exit 127' "$secs" "$@"
+  else "$@"; fi
+}
+
+# block_pin <file> <VAR> : print the value of "`VAR = value`" inside the installed block (or nothing)
+block_pin() {
+  [ -f "$1" ] || return 0
+  extract_block "$1" | sed -n "s/^\`$2 = \([^\`]*\)\`.*/\1/p" | head -1 || true
+}
+
+# the model Codex will use per ~/.codex/config.toml: the model of the active `profile` if the file
+# sets one and that profile has a model, else the top-level `model`; nothing if unset
+read_codex_config_model() {
+  [ -f "$CODEX_CONFIG" ] || return 0
+  awk -v sq="'" '
+    function val(l,   v) {
+      v = l; sub(/^[^=]*=[[:space:]]*/, "", v)
+      if (match(v, /^"[^"]*"/) || match(v, "^" sq "[^" sq "]*" sq)) return substr(v, 2, RLENGTH - 2)
+      return ""
+    }
+    /^[[:space:]]*\[/ { sec = $0; gsub(/[[:space:]]/, "", sec); next }
+    /^[[:space:]]*profile[[:space:]]*=/ && sec == "" { prof = val($0); next }
+    /^[[:space:]]*model[[:space:]]*=/ { if (sec == "") top = val($0); else pm[sec] = val($0); next }
+    END { key = "[profiles." prof "]"; if (prof != "" && pm[key] != "") print pm[key]; else print top }
+  ' "$CODEX_CONFIG"
+}
+
+# the model Claude Code is set to use, if settings or the environment name one (best effort)
+read_claude_model() {
+  if [ -n "${ANTHROPIC_MODEL:-}" ]; then printf '%s' "$ANTHROPIC_MODEL"; return 0; fi
+  [ -f "$CLAUDE_SETTINGS" ] || return 0
+  grep -m1 -o '"model"[[:space:]]*:[[:space:]]*"[^"]*"' "$CLAUDE_SETTINGS" 2>/dev/null \
+    | sed 's/.*:[[:space:]]*"//; s/"$//' || true
+}
+
+# codex_model_known <id> : 0 = in this Codex's model catalog, 1 = not in it, 2 = could not read it
+codex_model_known() {
+  command -v codex >/dev/null 2>&1 || return 2
+  local cat
+  cat="$(run_limited "${CCX_TIMEOUT:-30}" codex debug models 2>/dev/null | grep -o '"slug"[[:space:]]*:[[:space:]]*"[^"]*"' | sed 's/.*:[[:space:]]*"//; s/"$//' || true)"
+  [ -n "$cat" ] || return 2
+  printf '%s\n' "$cat" | grep -qxF -- "$1"
+}
+
+# show_models <codex pin> <claude pin> : print the model each side will use
+show_models() {
+  local cpin="$1" lpin="$2" cfg eff src cl
+  echo "Models the reviewers will use:"
+  cfg="$(read_codex_config_model)"
+  if [ "$cpin" != default ]; then eff="$cpin"; src="pinned in the rule"
+  elif [ -n "$cfg" ]; then eff="$cfg"; src="from ${CODEX_CONFIG}"
+  else eff="Codex's own default"; src="no model set in ${CODEX_CONFIG}"; fi
+  echo "  Codex reviewer  : ${eff}  (${src})"
+  cl="$(read_claude_model)"
+  if [ "$lpin" != default ]; then eff="$lpin"; src="pinned in the rule"
+  elif [ -n "$cl" ]; then eff="$cl"; src="from your Claude Code settings"
+  else eff="Claude Code's own default"; src="no model set in your settings"; fi
+  echo "  Claude reviewer : ${eff}  (${src})"
+}
+
+# interactive : true when we may ask questions (a terminal, and not --yes)
+interactive() {
+  [ "$YES" -eq 0 ] || return 1
+  { [ -t 0 ] && [ -t 1 ]; } || [ -n "${CCX_ASSUME_TTY:-}" ]
+}
+
+# ask_model <label> <current> <is codex 0/1> : print the chosen pin (Enter keeps the current one)
+ask_model() {
+  local label="$1" cur="$2" is_codex="$3" ans="" ok=""
+  printf '%s [Enter = keep "%s", "default" = no pin]: ' "$label" "$cur" >&2
+  IFS= read -r ans || ans=""
+  if [ -z "$ans" ]; then printf '%s' "$cur"; return 0; fi
+  if [ "$ans" = default ]; then printf 'default'; return 0; fi
+  if ! valid_model_id "$ans"; then
+    echo "  '${ans}' is not a usable model id (letters, digits and . _ : / - only). Keeping \"${cur}\"." >&2
+    printf '%s' "$cur"; return 0
+  fi
+  if [ "$is_codex" -eq 1 ]; then
+    local rc=0
+    codex_model_known "$ans" || rc=$?
+    if [ "$rc" -eq 1 ]; then
+      printf "  '%s' is not in this Codex's model list. Codex may silently use a different model. Use it anyway? [y/N]: " "$ans" >&2
+      IFS= read -r ok || ok=""
+      case "$ok" in y|Y|yes|YES) ;; *) printf '%s' "$cur"; return 0 ;; esac
+    fi
+  fi
+  printf '%s' "$ans"
+}
+
+# check_models : show the model each side will use; flag a Codex model name Codex does not list,
+# warn when that could not be checked, and (with --probe) fail on a failed or mismatching run.
+check_models() {
+  local cpin lpin cfg eff="" rc=0
+  cpin="$(sanitize_pin "$(block_pin "$CLAUDE_FILE" CODEX_REVIEW_MODEL)")"
+  lpin="$(sanitize_pin "$(block_pin "$CODEX_FILE" CLAUDE_REVIEW_MODEL)")"
+  show_models "$cpin" "$lpin"
+  command -v codex >/dev/null 2>&1 || return 0
+  cfg="$(read_codex_config_model)"
+  if [ "$cpin" != default ]; then eff="$cpin"; else eff="$cfg"; fi
+  if [ -n "$eff" ]; then
+    codex_model_known "$eff" || rc=$?
+    case "$rc" in
+      0) echo "✓ Codex model '${eff}' is in this Codex's model list." ;;
+      1) problem "Codex model '${eff}' is not in this Codex's model list. Codex may silently run a different (possibly pricier) model. Fix the name in ${CODEX_CONFIG} (or re-run ./install.sh --codex-model ID), then run ./install.sh --check --probe." ;;
+      *) warn "Could not read this Codex's model list (codex debug models failed, timed out or was empty), so '${eff}' was NOT verified. Run ./install.sh --check --probe to try it for real." ;;
+    esac
+  fi
+  if [ "$PROBE" -eq 1 ]; then
+    local out="" prc=0 ran tail3 margs=()
+    [ -n "$eff" ] && [ "$cpin" != default ] && margs=(-m "$eff")
+    out="$(printf 'Reply with the single word OK.\n' \
+      | run_limited "${CCX_TIMEOUT:-120}" codex exec ${margs[@]+"${margs[@]}"} --sandbox read-only --skip-git-repo-check - 2>&1)" || prc=$?
+    ran="$(printf '%s\n' "$out" | sed -n 's/^model:[[:space:]]*//p' | head -1)"
+    tail3="$(printf '%s\n' "$out" | tail -3 | tr '\n' ' ' | cut -c1-300)"
+    if [ "$prc" -ne 0 ]; then
+      problem "The probe run failed (exit ${prc}), so that model is not usable here yet. Last output: ${tail3}"
+    elif ! printf '%s\n' "$out" | grep -qE '^[[:space:]]*OK[[:space:]]*$'; then
+      problem "The probe run exited cleanly but never answered OK. Last output: ${tail3}"
+    elif [ -z "$ran" ]; then
+      problem "The probe run answered but printed no 'model:' line, so which model ran is unknown."
+    elif [ -n "$eff" ] && [ "$ran" != "$eff" ]; then
+      problem "Codex is set to '${eff}' but its run header named '${ran}'. Something (a profile, a flag, an override) is changing the model: fix it."
+    else
+      echo "✓ Probe run: Codex answered, and its header named model '${ran}'. (The header shows the model Codex was asked to run; it cannot prove the server did not substitute another one.)"
+    fi
+  else
+    echo "• Add --probe to run one tiny Codex call and confirm the model answers."
+  fi
+}
+
 usage() {
-  echo "Usage: ./install.sh [--force | --check | --uninstall]"
-  echo "  (no option)  install or update the cross-check blocks"
-  echo "  --force      install even if a hand-written cross-check rule is already there"
-  echo "  --check      read-only health check; changes nothing"
-  echo "  --uninstall  remove only this installer's blocks"
+  echo "Usage: ./install.sh [--force] [--codex-model ID] [--claude-model ID] [--yes]"
+  echo "       ./install.sh --check [--probe]"
+  echo "       ./install.sh --uninstall"
+  echo "  (no option)      install or update the cross-check blocks, show the reviewer models"
+  echo "  --force          install even if a hand-written cross-check rule is already there"
+  echo "  --codex-model    pin the model the Codex reviewer uses (\"default\" = use the Codex config)"
+  echo "  --claude-model   pin the model the Claude reviewer uses (\"default\" = Claude Code default)"
+  echo "  --yes            never ask questions (also the behavior when there is no terminal)"
+  echo "  --check          read-only health check; changes nothing, calls no model (exit 2 = could not verify)"
+  echo "  --probe          with --check: run ONE tiny Codex call; it must answer, and its model must match"
+  echo "  --uninstall      remove only this installer's blocks"
 }
 
 MODE=install
 FORCE=0
+YES=0
+PROBE=0
+CODEX_FLAG=""
+CLAUDE_FLAG=""
+need_value() { if [ "$2" -lt 2 ]; then echo "$1 needs a value." >&2; usage >&2; exit 1; fi; }
 set_mode() {
   if [ "$MODE" != install ]; then echo "Pick one of --check / --uninstall, not both." >&2; usage >&2; exit 1; fi
   MODE="$1"
 }
-for arg in "$@"; do
-  case "$arg" in
+while [ "$#" -gt 0 ]; do
+  case "$1" in
     --uninstall) set_mode uninstall ;;
     --check)     set_mode check ;;
     --force)     FORCE=1 ;;
+    --yes|-y)    YES=1 ;;
+    --probe)     PROBE=1 ;;
+    --codex-model)    need_value "$1" "$#"; CODEX_FLAG="$2"; shift ;;
+    --codex-model=*)  CODEX_FLAG="${1#*=}" ;;
+    --claude-model)   need_value "$1" "$#"; CLAUDE_FLAG="$2"; shift ;;
+    --claude-model=*) CLAUDE_FLAG="${1#*=}" ;;
     -h|--help)   usage; exit 0 ;;
-    *) echo "Unknown option: ${arg}" >&2; usage >&2; exit 1 ;;
+    *) echo "Unknown option: ${1}" >&2; usage >&2; exit 1 ;;
   esac
+  shift
 done
+for f in "$CODEX_FLAG" "$CLAUDE_FLAG"; do
+  if [ -n "$f" ] && [ "$f" != default ] && ! valid_model_id "$f"; then
+    echo "'${f}' is not a usable model id (letters, digits and . _ : / - only, not starting with '-')." >&2; exit 1
+  fi
+done
+if [ "$PROBE" -eq 1 ] && [ "$MODE" != check ]; then echo "--probe only works with --check." >&2; exit 1; fi
+if { [ -n "$CODEX_FLAG" ] || [ -n "$CLAUDE_FLAG" ]; } && [ "$MODE" != install ]; then
+  echo "--codex-model and --claude-model only work when installing." >&2; exit 1
+fi
 
 echo "Claude ⇄ Codex Cross-Check"
 echo
 
 if [ "$MODE" = "check" ]; then
-  check_file "$CLAUDE_FILE" "$CLAUDE_TMPL" "Claude"
-  check_file "$CODEX_FILE"  "$CODEX_TMPL"  "Codex"
+  check_file "$CLAUDE_FILE" "$CLAUDE_TMPL" "Claude" CODEX_REVIEW_MODEL
+  check_file "$CODEX_FILE"  "$CODEX_TMPL"  "Codex"  CLAUDE_REVIEW_MODEL
   check_cli claude claude --help -- --print --tools --permission-mode --strict-mcp-config
   check_cli codex  codex exec --help -- --sandbox --skip-git-repo-check
+  check_models
   echo
-  if [ "$PROBLEMS" -eq 0 ]; then
+  if [ "$PROBLEMS" -eq 0 ] && [ "$WARNINGS" -eq 0 ]; then
     echo "All good. Last step only you can do: start a NEW session and ask for a plan that touches auth"
     echo "or payments — you should see the other CLI actually run and a '🔁 Cross-check:' receipt."
     exit 0
   fi
-  echo "${PROBLEMS} problem(s) found (see ✗ above)."
-  exit 1
+  if [ "$PROBLEMS" -gt 0 ]; then
+    echo "${PROBLEMS} problem(s) found (see ✗ above)."
+    exit 1
+  fi
+  echo "Nothing is broken, but ${WARNINGS} thing(s) could not be verified (see ⚠ above), so this is not 'All good'."
+  exit 2
 fi
 
 if [ "$MODE" = "uninstall" ]; then
@@ -326,8 +557,38 @@ if [ "$MODE" = "uninstall" ]; then
   exit "$FAILED"
 fi
 
-upsert "$CLAUDE_FILE" "$CLAUDE_TMPL" "Claude"
-upsert "$CODEX_FILE"  "$CODEX_TMPL"  "Codex"
+# --- which models will the reviewers use? (pins live in the installed block) ---
+codex_pin="$(sanitize_pin "$(block_pin "$CLAUDE_FILE" CODEX_REVIEW_MODEL)")"
+claude_pin="$(sanitize_pin "$(block_pin "$CODEX_FILE" CLAUDE_REVIEW_MODEL)")"
+[ -n "$CODEX_FLAG" ] && codex_pin="$(sanitize_pin "$CODEX_FLAG")"
+[ -n "$CLAUDE_FLAG" ] && claude_pin="$(sanitize_pin "$CLAUDE_FLAG")"
+show_models "$codex_pin" "$claude_pin"
+if [ -z "$CODEX_FLAG" ] && [ -z "$CLAUDE_FLAG" ]; then
+  if interactive; then
+    echo "Press Enter to keep a model, or type a model id to pin one."
+    codex_pin="$(ask_model "Codex reviewer model" "$codex_pin" 1)"
+    claude_pin="$(ask_model "Claude reviewer model (alias like opus, or a full name)" "$claude_pin" 0)"
+    show_models "$codex_pin" "$claude_pin"
+  else
+    echo "  (Not asking: no terminal or --yes. To pin one: ./install.sh --codex-model ID --claude-model ID)"
+  fi
+fi
+effective_codex="$codex_pin"
+[ "$effective_codex" = default ] && effective_codex="$(read_codex_config_model)"
+if [ -n "$effective_codex" ]; then
+  kc=0; codex_model_known "$effective_codex" || kc=$?
+  if [ "$kc" -eq 1 ]; then
+    echo "⚠  Codex model '${effective_codex}' is not in this Codex's model list. Codex may silently run a different model."
+  fi
+fi
+echo
+
+CLAUDE_RENDERED="$(mktemp)"; CODEX_RENDERED="$(mktemp)"
+trap 'rm -f "$CLAUDE_RENDERED" "$CODEX_RENDERED"' EXIT
+render_block "$CLAUDE_TMPL" "$CLAUDE_FILE" CODEX_REVIEW_MODEL "$codex_pin" > "$CLAUDE_RENDERED"
+render_block "$CODEX_TMPL" "$CODEX_FILE" CLAUDE_REVIEW_MODEL "$claude_pin" > "$CODEX_RENDERED"
+upsert "$CLAUDE_FILE" "$CLAUDE_RENDERED" "Claude"
+upsert "$CODEX_FILE"  "$CODEX_RENDERED"  "Codex"
 
 if [ "$FAILED" -eq 1 ]; then
   echo

@@ -21,10 +21,33 @@ your findings. This prevents an infinite reviewer-reviews-the-reviewer loop.
 
 **WHEN it fires (the trigger = "danger or design"):** before implementing any plan that touches
 production, customer data, DB migrations, auth, payments, or credentials — OR that designs the
-architecture of a new system. Everything smaller: an ordinary fresh-context self-review is enough.
-When in doubt whether a plan qualifies, it qualifies. Note: on a repo where *most* work is
+architecture of a new system, OR is a large multi-person or multi-project plan. When in doubt
+whether a plan qualifies, it qualifies. Note: on a repo where *most* work is
 production/customer-data, this fires often by design — if that's too much, the user can say
 "high only" for the session to narrow the trigger and cut spend.
+
+**WHEN it does NOT fire:** it reviews the PLAN, before building. It is not for every diff, every
+commit, or routine changes (small fixes, copy edits, styling, docs, tests, known runbooks). For
+those, an ordinary fresh-context self-review is enough. Each review is a full agent run on the other
+vendor's bill, and hundreds of them can use up a weekly allowance in days (a real case: about 400
+reviews used a whole week's Codex allowance in 2 days). Never run it in a loop over many small
+changes. If you are about to start many reviews in a row, stop and say so first.
+
+**MODE:**
+`CROSSCHECK_MODE = full`  ← `full` or `light`. The user can say "light cross-check" for a
+single plan.
+- `light`: ONE reviewer pass, no loop, about 15 minutes or 20 tool calls, report up to 5 findings at
+  MEDIUM and up. You fix the plan for each finding you accept, say why for any you reject, and go
+  ahead. No second round unless a fix changed the plan's scope.
+- `full`: the LOOP below, up to `MAX_ROUNDS` rounds.
+
+**MODEL:** no model name is hard-coded in this rule.
+`CODEX_REVIEW_MODEL = default`  ← `default` means the model set in the user's Codex config
+(`~/.codex/config.toml`, key `model`). If the installer set an id here instead, add `-m <that id>` to
+the command in step 2. Take ids from OpenAI's current Codex models page, since names change.
+**Check what actually ran:** `codex exec` prints a header with a `model:` line. A model
+name that does not exist can silently fall back to a different model, possibly a more expensive one,
+so read that line, and put that model name in the receipt, not the one you asked for.
 
 **HOW:** run non-interactively, review-only — Codex may read, never write. Three steps:
 1. **Write the review prompt to a NEW temp file with your file-writing tool** (e.g.
@@ -62,7 +85,7 @@ approval) before concluding it's unauthenticated.
 pieces; no style nitpicks). The user can say "check everything" or "high only" on any single plan to
 override. State the floor in the prompt so low findings are never generated.
 
-**LOOP — up to `MAX_ROUNDS` rounds (default 6), stop early:** Codex reviews → you fix the plan →
+**LOOP (`full` mode), up to `MAX_ROUNDS` rounds (default 6), stop early:** Codex reviews → you fix the plan →
 resubmit. Exit the moment Codex returns no findings at/above the floor.
 `MAX_ROUNDS = 6`  ← the round budget. Lower to 4 to save money, raise if you want more back-and-forth.
 - When you reach `MAX_ROUNDS` still not clean: **STOP AND ASK the user** — summarize the unresolved
@@ -74,14 +97,16 @@ resubmit. Exit the moment Codex returns no findings at/above the floor.
   to make the reviewer go quiet (flag the disagreement instead).
 
 **FALLBACK:** if `codex` is missing, genuinely unauthenticated (verify outside your sandbox first —
-see the note above), or hangs/errors twice (one retry, then give up) → run the adversarial review
-yourself in a separate fresh-context pass and SAY the cross-check ran single-vendor in the receipt.
-Do not silently skip it.
+see the note above), out of usage allowance, or hangs/errors twice (one retry, then give up) → run
+the adversarial review with a fresh Claude subagent that did not write the plan (clean context,
+adversarial prompt, same severity floor). If you cannot spawn a subagent, do a separate fresh-context
+pass yourself. SAY the cross-check ran single-vendor in the receipt. Do not silently skip it.
 
 **RECEIPT — show what actually happened (a self-report, not proof):** whenever a plan is presented or
 a build begins after a cross-check, state it visibly in ONE line, and name which mode ran:
-- real cross-check: `🔁 Cross-check: Codex reviewed — 2 rounds, 3 findings fixed, verdict clean.`
-- fallback:        `🔁 Cross-check: single-vendor (Codex unavailable) — self-reviewed, verdict clean.`
+- real cross-check: `🔁 Cross-check: Codex (model as reported by codex) reviewed: 2 rounds, 3 findings fixed, verdict clean.`
+- light mode:      `🔁 Cross-check: Codex (model as reported by codex) reviewed: light, 1 pass, 2 findings fixed.`
+- fallback:        `🔁 Cross-check: single-vendor (Codex unavailable), fresh Claude subagent reviewed, verdict clean.`
 - not applicable:  `Cross-check: not required` (plan below the danger threshold).
 Be honest: this receipt is *you reporting on yourself* — it is not cryptographic proof the review
 ran. Never print a clean receipt unless the review (or the stated fallback) actually happened. A

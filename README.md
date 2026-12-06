@@ -20,7 +20,9 @@ second-vendor reviewer, without you copy-pasting anything between them.
 - [Claude Code](https://claude.com/claude-code) installed and logged in (`claude`)
 - [Codex CLI](https://developers.openai.com/codex/cli) installed and logged in (`codex`)
 
-Last tested end to end on 2026-10-15 against **`claude` 2.1.300** and **`codex` 0.160.1** on macOS.
+Last tested on 2026-12-06 against **`claude` 2.1.337** and **`codex` 0.167.1** on macOS: the
+self-test passes, `./install.sh --check` passes, and a one-line `codex exec --sandbox read-only
+--skip-git-repo-check -` run (prompt on stdin) answered normally.
 The rules call each CLI with specific flags (`codex exec --sandbox read-only …`,
 `claude -p --tools Read,Grep,Glob --permission-mode plan …`); if a future version renames a flag,
 `./install.sh --check` tells you, and **Troubleshooting** below says what to do. The Codex→Claude direction also assumes Codex
@@ -63,18 +65,91 @@ Then check it, and start a **new** session in either tool:
 ```
 
 `--check` changes nothing and calls no model. It confirms both blocks are installed and current,
-both CLIs are on your PATH, and both still support every flag the rules use.
+both CLIs are on your PATH, both still support every flag the rules use, and which model each
+reviewer will use. It fails if your Codex model name is not one your Codex lists. If that list cannot
+be read, it says so and exits 2 instead of printing "All good" (exit 0 = all good, 1 = a problem, 2 =
+something could not be verified). Add `--probe` to also make one tiny Codex call; see *Change the
+model*.
 
 **Already have your own cross-check rule** (a "Cross-Check" heading you wrote yourself in
 `CLAUDE.md` / `AGENTS.md`)? On a first install the installer leaves that file alone rather than add
 a second rule that disagrees with yours. Delete or rename your section and re-run, or use
 `./install.sh --force`. Once this block is in a file, plain re-runs always update it.
 
+## When to use it, and when not
+
+It reviews a **plan, before you build**. It is not a per-diff linter.
+
+**Use it on:**
+- plans that touch production, customer data, DB migrations, auth, payments, or credentials
+- plans that design a new system or its architecture
+- large plans that span several people or several projects
+
+**Do not use it on:**
+- every diff or commit, or small and routine changes (typos, copy, styling, docs, tests, known
+  runbooks). A fresh-context self-review is enough for those.
+- loops or batches that start many reviews in a row. Every review is a full agent run on the other
+  vendor's bill. In one real case, about 400 reviews used up a week's Codex allowance in 2 days.
+
+**Two modes.** Edit the `CROSSCHECK_MODE = full` line in the installed block to `light` (or say "light
+cross-check" for one plan). The same goes for the `MAX_ROUNDS = 6` line (1 to 99). Re-running the
+installer and `./install.sh --check` keep those values; an invalid value is reset to the default:
+
+| Mode | What happens | Good for |
+|---|---|---|
+| `full` (default) | Review, fix, resubmit. Up to `MAX_ROUNDS` rounds (default 6), stops as soon as the reviewer is clean, asks you at the cap. | Production, money, auth, anything hard to undo |
+| `light` | One reviewer pass, no loop. About 15 minutes or 20 tool calls, up to 5 findings at MEDIUM and up. The author fixes what it accepts, explains what it rejects, and goes ahead. | Design plans, big plans, tight budgets |
+
+**Severity floor.** The default is MEDIUM and up (real flaws and missing pieces, no style nitpicks).
+Say "high only" to narrow it further and cut tokens, or "check everything" to widen it.
+
+**Fallback.** If the other CLI is missing, errors twice, or is out of usage allowance, the author
+runs the review itself in a fresh pass, and the receipt says it ran **single-vendor**. In the
+Claude-to-Codex direction that pass is a fresh Claude subagent that did not write the plan, where one
+can be spawned. In the Codex-to-Claude direction it is a fresh self-review pass by Codex. The check is
+never silently skipped.
+
+## Change the model
+
+The rules do **not** hard-code a model name, so they do not go stale when a model is renamed. Each
+side uses its own default until you pin one.
+
+**Codex reviewer** (the one Claude calls):
+- Everywhere: set `model = "<model-id>"` at the top of `~/.codex/config.toml`. This also changes
+  your normal Codex model.
+- Only for the cross-check: `./install.sh --codex-model <model-id>` writes the id into the rule,
+  and the rule then adds `-m <model-id>` to `codex exec`. `./install.sh --codex-model default` removes it.
+- Take ids from OpenAI's current Codex models page, or run `codex debug models` to list what your
+  installed Codex knows.
+
+**Claude reviewer** (the one Codex calls):
+- Everywhere: your Claude Code default (the `/model` command, or `model` in your Claude Code settings).
+- Only for the cross-check: `./install.sh --claude-model <alias-or-full-name>`. The rule then adds
+  `--model <value>` to `claude -p`. An alias like `opus` or `sonnet` follows the latest model of that
+  family; a full name pins one version. `claude --help` lists what is accepted.
+
+**The installer asks.** On a terminal, `./install.sh` shows the model each side will use and lets you
+press Enter to keep it or type another id (a Codex id that your Codex does not list needs a yes).
+With no terminal (for example `curl ... | bash`) or with `--yes`, it only prints the models and
+changes nothing; use the `--codex-model` / `--claude-model` flags above to pin.
+
+**See which model actually ran.**
+- `./install.sh --check` prints the model each side will use, and fails if the Codex model name is
+  not in your Codex's model list.
+- `./install.sh --check --probe` also makes ONE tiny Codex call. It fails if the call errors or never
+  answers OK (for example a model your account cannot use), and if the `model:` line in the run
+  header differs from what you configured (for example a profile overriding your `model`). Be clear
+  about its limit: that header shows the model Codex was asked to run, so the probe confirms the
+  model you asked for is usable here, but it cannot prove the server did not substitute another one.
+- By hand: `echo "Reply OK" | codex exec --sandbox read-only --skip-git-repo-check -` and read the
+  `model:` line in the header. The receipt should name that model, not the one you asked for.
+
 ## How it behaves
 
 - **Trigger = "danger or design."** It fires before any plan that touches production, customer
-  data, DB migrations, auth, payments, or credentials — or that designs a brand-new system.
-  Routine edits skip it. When in doubt, it treats the plan as qualifying.
+  data, DB migrations, auth, payments, or credentials, or that designs a brand-new system, or is a
+  large multi-person or multi-project plan. Routine edits skip it. When in doubt, it treats the
+  plan as qualifying.
 - **Review-only.** The reviewer can read your code and the plan but cannot write, commit, or deploy.
   The two directions enforce this differently: Codex runs in a real OS **sandbox** (`--sandbox
   read-only`), while Claude is given **only read tools** (`--tools Read,Grep,Glob`, plus
@@ -87,7 +162,7 @@ a second rule that disagrees with yours. Delete or rename your section and re-ru
   it. Plan text in a command line can execute (backticks, `$`), so this matters. It also fixes the
   classic hang where `codex exec` waits forever on an open stdin (`Reading additional input from
   stdin...`, zero output).
-- **Loops, then asks — default up to 6 rounds.** Reviewer finds issues → author fixes → resubmit →
+- **Loops, then asks. Default up to 6 rounds (full mode; light mode is one pass).** Reviewer finds issues → author fixes → resubmit →
   repeat until clean. Most plans settle in 1–2 rounds. If the two models still disagree at the cap, it
   **stops and asks you** ("still disagreeing after 6 — run 2 more, or you decide?") rather than looping
   forever or spending silently. The cap is one editable number (`MAX_ROUNDS`, default 6) in each rule —
@@ -100,8 +175,9 @@ a second rule that disagrees with yours. Delete or rename your section and re-ru
   print it without having actually run the other tool. It's a strong convention and a useful tripwire,
   not cryptographic proof the review happened. If you need certainty on a given check, watch for the
   actual `codex exec` / `claude -p` call, or ask to see the reviewer's raw output.
-- **Graceful fallback.** If the other CLI is missing or errors out, the assistant runs the
-  adversarial review itself in a fresh pass and tells you it went single-vendor. It never silently
+- **Graceful fallback.** If the other CLI is missing, errors out, or is out of allowance, the
+  author runs the adversarial review itself in a fresh pass (in the Claude-to-Codex direction, a fresh
+  Claude subagent where one can be spawned) and tells you it went single-vendor. It never silently
   skips the check.
 
 ## What it costs
@@ -119,7 +195,8 @@ clear-eyed about what that costs — this is not a one-line API call:
   your Anthropic usage. There is no single combined meter.
 - **It fires often for prod-heavy work.** The trigger is "danger or design, and when in doubt it
   qualifies" — so if most of your work touches production/customer-data, expect it to fire a lot. Say
-  "high only" for a session to narrow it, or lower `MAX_ROUNDS`, to control spend.
+  "high only" for a session to narrow it, switch to `light` mode, or lower `MAX_ROUNDS`, to control
+  spend. Do not run it on every diff: that is the fastest way to burn a weekly allowance.
 - **No built-in per-check meter.** A precise number isn't cleanly available (raw logs are inflated by
   cache re-reads). For a real figure on the Claude side, run its review with `--output-format json`
   and read `total_cost_usd` / `usage`.
@@ -158,7 +235,7 @@ bounds *writes*, not *what it reads and sends*.
 Because this is an instruction file (not enforced machinery), a half-broken install can fail
 **silently** — nothing errors, the check just never fires. Confirm it works once after installing:
 
-1. Run `./install.sh --check`. It must end with "All good".
+1. Run `./install.sh --check`. It must end with "All good" (exit 0). Exit 2 means something could not be verified.
 2. Start a **new** session in the tool.
 3. Give it a small qualifying plan, e.g. *"Plan a change to an auth or payments file"* (something in
    the "danger or design" trigger).
@@ -173,7 +250,8 @@ guaranteed machinery. What to expect:
 | Situation | What happens | What you'll see |
 |---|---|---|
 | Other CLI **not installed** | Falls back to single-vendor self-review | Receipt says `single-vendor` |
-| Other CLI **not logged in / errors** | Retries once, then single-vendor fallback | Receipt says `single-vendor` |
+| Other CLI **not logged in / errors / out of allowance** | Retries once, then single-vendor fallback | Receipt says `single-vendor` |
+| **Model name in your config does not exist** | Codex can silently use a different model instead of failing | `./install.sh --check` fails when the name is not in your Codex's model list; `--check --probe` fails if the run errors or its header names a different model |
 | Reviewer **hangs** | The #1 cause (Codex waiting on stdin) is fixed by feeding the prompt from a file. Otherwise the rule tells the assistant to use a 10-minute shell timeout, then treat a timeout as a failed round → fallback | Receipt says `single-vendor` (may be slow) |
 | Review **cut off at 2 minutes** | Claude Code's Bash tool defaults to a 2-minute limit; the rule tells Claude to use the 10-minute maximum, since real reviews take 1–10 minutes | Normal receipt |
 | Run **outside a git repo** | `--skip-git-repo-check` is always passed (harmless in a read-only sandbox) | Normal receipt |
@@ -190,6 +268,10 @@ guaranteed machinery. What to expect:
   line yourself in a plain terminal (works = it's the sandbox). The rule tells Codex to ask for
   approval to run the reviewer outside the sandbox in that case — approve it, or run Codex with a
   sandbox/approval mode that allows escalation.
+- **The reviewer ran on a model you did not choose, or usage is draining fast.** Look at the
+  `model:` line `codex exec` prints. If it is not the model in `~/.codex/config.toml`, that name is
+  probably wrong or retired and Codex fell back. Fix the name, then run `./install.sh --check --probe`
+  (see *Change the model*).
 - **Still `single-vendor` and the terminal test also fails?** The flags in the rule files may be
   stale for your CLI version. Check them against `codex --help` / `claude --help` and update the
   `codex exec …` / `claude -p …` lines in `~/.claude/CLAUDE.md` / `~/.codex/AGENTS.md`.
@@ -213,7 +295,8 @@ they coexist.
 
 ## Updating and removing
 
-- **Update:** re-run the installer. It replaces only its own block.
+- **Update:** re-run the installer. It replaces only its own block. After you pull a new version of
+  this repo, `./install.sh --check` reports an installed block as outdated until you do.
 - **Check:** `./install.sh --check` (or `curl -fsSL …/quick-install.sh | bash -s -- --check`). Run
   it after updating either CLI.
 - **Remove:** `./install.sh --uninstall` (or `curl -fsSL …/quick-install.sh | bash -s -- --uninstall`).
@@ -229,6 +312,7 @@ templates/codex-crosscheck.md    the block installed into ~/.codex/AGENTS.md
 install.sh                       installs / updates / --check / --uninstall
 quick-install.sh                 curl|bash wrapper that downloads + runs install.sh
 scripts/validate.sh              self-test CI runs on every push (macOS + Linux)
+CHANGELOG.md                     what changed, by date
 ```
 
 ## License
