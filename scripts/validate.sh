@@ -151,9 +151,16 @@ printf '#!/bin/sh\necho "-p, --print --tools --permission-mode --strict-mcp-conf
 cat > "$SB/bin/codex" <<'STUB'
 #!/bin/sh
 case " $* " in
-  *" debug models "*) printf '{"models":[{"slug":"model-a"},{"slug":"model-b"}]}\n' ;;
+  *" debug models "*)
+    [ -n "${STUB_SLOW:-}" ] && exec sleep 10
+    [ -n "${STUB_NOCAT:-}" ] && exit 1
+    printf '{"models":[{"slug":"model-a"},{"slug":"model-b"}]}\n' ;;
   *" --help "*) echo "--sandbox --skip-git-repo-check" ;;
-  *" - "*) cat >/dev/null; echo "model: ${STUB_REPORTED-model-a}"; echo OK ;;
+  *" - "*)
+    cat >/dev/null
+    echo "model: ${STUB_REPORTED-model-a}"
+    if [ -n "${STUB_FAIL:-}" ]; then echo "403 model not available for your plan" >&2; exit 1; fi
+    echo "${STUB_REPLY-OK}" ;;
 esac
 STUB
 chmod +x "$SB/bin/claude" "$SB/bin/codex"
@@ -181,9 +188,16 @@ after="$(find "$SB/home" -type f | sort | xargs cat | cksum)"
 cat > "$SB/bin/codex" <<'STUB'
 #!/bin/sh
 case " $* " in
-  *" debug models "*) printf '{"models":[{"slug":"model-a"},{"slug":"model-b"}]}\n' ;;
+  *" debug models "*)
+    [ -n "${STUB_SLOW:-}" ] && exec sleep 10
+    [ -n "${STUB_NOCAT:-}" ] && exit 1
+    printf '{"models":[{"slug":"model-a"},{"slug":"model-b"}]}\n' ;;
   *" --help "*) echo "--sandbox --skip-git-repo-check" ;;
-  *" - "*) cat >/dev/null; echo "model: ${STUB_REPORTED-model-a}"; echo OK ;;
+  *" - "*)
+    cat >/dev/null
+    echo "model: ${STUB_REPORTED-model-a}"
+    if [ -n "${STUB_FAIL:-}" ]; then echo "403 model not available for your plan" >&2; exit 1; fi
+    echo "${STUB_REPLY-OK}" ;;
 esac
 STUB
 printf '#!/bin/sh\necho "-p, --print --tools --permission-mode --strict-mcp-config"\n' > "$SB/bin/claude"
@@ -255,13 +269,67 @@ out="$(run_check)"; rc=$?
 # --probe: a run that reports a different model than configured is a problem; a match passes
 codex_cfg model-a
 out="$(STUB_REPORTED=model-a run_check_p env)"; rc=$?
-[ $rc -eq 0 ] && echo "$out" | grep -q "Probe run: Codex reported model 'model-a'" && ok "[probe] matching model passes" || bad "[probe] matching model passes (rc=$rc): $out"
+[ $rc -eq 0 ] && echo "$out" | grep -q "Probe run: Codex answered, and its header named model 'model-a'" && ok "[probe] matching model passes" || bad "[probe] matching model passes (rc=$rc): $out"
 out="$(STUB_REPORTED=model-b run_check_p env)"; rc=$?
-[ $rc -ne 0 ] && echo "$out" | grep -q "silent-fallback" && ok "[probe] a different reported model is flagged" || bad "[probe] a different reported model is flagged (rc=$rc)"
+[ $rc -ne 0 ] && echo "$out" | grep -q "header named 'model-b'" && ok "[probe] a different reported model is flagged" || bad "[probe] a different reported model is flagged (rc=$rc)"
 out="$(STUB_REPORTED='' run_check_p env)"; rc=$?
 [ $rc -ne 0 ] && ok "[probe] a run reporting no model is flagged" || bad "[probe] a run reporting no model is flagged"
 # without --probe no model is ever called
 out="$(STUB_REPORTED=model-b run_check)"; echo "$out" | grep -q "Probe run" && bad "[check] no probe without --probe" || ok "[check] no probe without --probe"
+rm -rf "${SB:?}/home"; mkdir -p "$SB/home"; run_install_p >/dev/null
+
+# [finding 1] a probe whose Codex call FAILED (or never answered) must not be green
+out="$(STUB_FAIL=1 run_check_p env)"; rc=$?
+[ $rc -ne 0 ] && ! echo "$out" | grep -q "✓ Probe run" && ! echo "$out" | grep -q "^All good" && echo "$out" | grep -q "403 model not available" \
+  && ok "[probe] a failed Codex run is a problem and shows the error" || bad "[probe] a failed Codex run is a problem and shows the error (rc=$rc): $out"
+out="$(STUB_REPLY='something else' run_check_p env)"; rc=$?
+[ $rc -ne 0 ] && echo "$out" | grep -q "never answered OK" && ok "[probe] a run with no OK reply is a problem" || bad "[probe] a run with no OK reply is a problem (rc=$rc)"
+
+# [finding 2] a configured Codex model that could not be verified is never "All good"
+codex_cfg model-a
+out="$(STUB_NOCAT=1 run_check)"; rc=$?
+[ $rc -eq 2 ] && ! echo "$out" | grep -q "^All good" && echo "$out" | grep -q "NOT verified" \
+  && ok "[check] unreadable model list -> warning, exit 2, not All good" || bad "[check] unreadable model list -> warning, exit 2, not All good (rc=$rc): $out"
+rm -f "$SB/home/.codex/config.toml"
+out="$(STUB_NOCAT=1 run_check)"; rc=$?
+[ $rc -eq 0 ] && ok "[check] no model configured, nothing to verify -> still All good" || bad "[check] no model configured, nothing to verify -> still All good (rc=$rc)"
+codex_cfg model-a
+# a stuck model list is cut off instead of hanging (works with timeout, gtimeout or perl)
+start=$(date +%s)
+out="$(STUB_SLOW=1 CCX_TIMEOUT=1 run_check)"; rc=$?
+elapsed=$(( $(date +%s) - start ))
+[ $rc -eq 2 ] && [ "$elapsed" -lt 8 ] && ok "[check] a stuck model list is cut off by the time limit" || bad "[check] a stuck model list is cut off by the time limit (rc=$rc, ${elapsed}s)"
+
+# [finding 3] CROSSCHECK_MODE and MAX_ROUNDS set in the installed block are valid settings
+CL="$SB/home/.claude/CLAUDE.md"; CX="$SB/home/.codex/AGENTS.md"
+sed -i.orig 's/^`CROSSCHECK_MODE = full`/`CROSSCHECK_MODE = light`/; s/^`MAX_ROUNDS = 6`/`MAX_ROUNDS = 4`/' "$CL"
+sed -i.orig 's/^`CROSSCHECK_MODE = full`/`CROSSCHECK_MODE = light`/' "$CX"
+grep -q '^`CROSSCHECK_MODE = light`' "$CL" && grep -q '^`MAX_ROUNDS = 4`' "$CL" && ok "[settings] test edit applied" || bad "[settings] test edit applied"
+out="$(run_check)"; rc=$?
+[ $rc -eq 0 ] && ok "[settings] --check accepts a hand-set mode and round budget" || bad "[settings] --check accepts a hand-set mode and round budget (rc=$rc): $out"
+run_install_p --yes >/dev/null
+check "[settings] a re-run keeps CROSSCHECK_MODE (Claude rule)"  grep -q '^`CROSSCHECK_MODE = light`' "$CL"
+check "[settings] a re-run keeps MAX_ROUNDS"                     grep -q '^`MAX_ROUNDS = 4`' "$CL"
+check "[settings] a re-run keeps CROSSCHECK_MODE (Codex rule)"   grep -q '^`CROSSCHECK_MODE = light`' "$CX"
+# an invalid value is not carried over: --check calls it hand-edited and a re-run restores the default
+sed -i.orig 's/^`CROSSCHECK_MODE = light`/`CROSSCHECK_MODE = bogus`/; s/^`MAX_ROUNDS = 4`/`MAX_ROUNDS = 0`/' "$CL"
+out="$(run_check)"; rc=$?
+[ $rc -ne 0 ] && echo "$out" | grep -q "outdated or was hand-edited" && ok "[settings] an invalid mode or round budget is flagged" || bad "[settings] an invalid mode or round budget is flagged (rc=$rc)"
+run_install_p --yes >/dev/null
+check "[settings] a re-run replaces an invalid mode with the default"  grep -q '^`CROSSCHECK_MODE = full`' "$CL"
+check "[settings] a re-run replaces an invalid round budget"           grep -q '^`MAX_ROUNDS = 6`' "$CL"
+# any other edit inside the block still counts as hand-edited
+sed -i.orig 's/adversarial/ADVERSARIAL-STALE/' "$CL"
+out="$(run_check)"; rc=$?
+[ $rc -ne 0 ] && echo "$out" | grep -q "outdated or was hand-edited" && ok "[settings] other edits are still flagged" || bad "[settings] other edits are still flagged (rc=$rc)"
+run_install_p --yes >/dev/null
+
+# the model comes from the active Codex profile when the config names one
+printf 'model = "model-a"\nprofile = "p"\n[profiles.p]\nmodel = "model-b"\n' > "$SB/home/.codex/config.toml"
+out="$(run_check)"
+echo "$out" | grep -q "Codex reviewer  : model-b" && ok "[models] the active Codex profile's model is the one shown" || bad "[models] the active Codex profile's model is the one shown"
+codex_cfg model-a
+check "[codex tmpl] receipt examples have a model slot"  grep -q 'Claude (model used) reviewed' "$XT"
 rm -rf "${SB:?}/home"; mkdir -p "$SB/home"; run_install_p >/dev/null
 
 # someone running their OWN hand-written rule is told so, not told to "run ./install.sh"

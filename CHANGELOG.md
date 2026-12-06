@@ -12,8 +12,9 @@
   reviews can use up a weekly allowance in days.
 - New `CROSSCHECK_MODE` setting: `full` (the loop, default) or `light` (one pass, about 15 minutes,
   up to 5 findings at MEDIUM and up).
-- Fallback is now a fresh Claude subagent when Codex is missing, errors twice, or is out of allowance,
-  and the receipt says it ran single-vendor.
+- Fallback also covers running out of allowance. When Codex is unavailable the review is done by a
+  fresh Claude subagent where one can be spawned; when Claude is unavailable, by a fresh Codex
+  self-review pass. The receipt says it ran single-vendor.
 - Re-checked on `claude` 2.1.337 and `codex` 0.167.1: every flag the rules use still exists
   (`--sandbox read-only`, `--skip-git-repo-check`, prompt from stdin with `-`, `--print`, `--tools`,
   `--permission-mode`, `--strict-mcp-config`). The self-test and `--check` pass.
@@ -21,6 +22,14 @@
   or pick another. With no terminal or `--yes` it only prints. New flags: `--codex-model`,
   `--claude-model`, `--yes`. A pin is stored in the installed block and survives re-runs.
 - `--check` now lists the models and fails when the Codex model name is not in your Codex's model
-  list (`codex debug models`). New `--check --probe` makes one tiny Codex call and fails if the model
-  it reports differs from the one configured (the silent-fallback case).
+  list (`codex debug models`). If that list cannot be read, it warns and exits 2 instead of "All good".
+  The model of an active Codex `profile` is used when the config sets one.
+- New `--check --probe` makes one tiny Codex call. It fails if the call errors or never answers OK,
+  or if the run header names a different model than configured. The header shows the model Codex was
+  asked to run, so this confirms the model is usable here but cannot prove the server did not
+  substitute another one.
+- `CROSSCHECK_MODE` and `MAX_ROUNDS` edited in the installed block are now kept by re-runs and by
+  `--check`; an invalid value is reset to the default.
+- Time limits on the model-list read and the probe, using `timeout`, `gtimeout` or perl (macOS has
+  none of the first two by default).
 - Installed blocks are now outdated: re-run `./install.sh` to pick up this version.

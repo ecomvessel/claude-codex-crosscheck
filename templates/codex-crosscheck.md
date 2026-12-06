@@ -32,7 +32,8 @@ those, a fresh self-review pass is enough. Each review is a full agent run on th
 bill, and hundreds of them can use up a weekly allowance in days. Never run it in a loop over many
 small changes. If you are about to start many reviews in a row, stop and say so first.
 
-**MODE:** `CROSSCHECK_MODE = full`  ← `full` or `light`. The user can say "light cross-check" for a
+**MODE:**
+`CROSSCHECK_MODE = full`  ← `full` or `light`. The user can say "light cross-check" for a
 single plan.
 - `light`: ONE reviewer pass, no loop, about 15 minutes or 20 tool calls, report up to 5 findings at
   MEDIUM and up. You fix the plan for each finding you accept, say why for any you reject, and go
@@ -106,8 +107,8 @@ cross-check ran single-vendor in the receipt. Do not silently skip the check.
 
 **RECEIPT — show what actually happened (a self-report, not proof):** whenever a plan is presented or
 a build begins after a cross-check, state it visibly in ONE line, and name which mode ran:
-- real cross-check: `🔁 Cross-check: Claude reviewed: 2 rounds, 3 findings fixed, verdict clean.`
-- light mode:      `🔁 Cross-check: Claude reviewed: light, 1 pass, 2 findings fixed.`
+- real cross-check: `🔁 Cross-check: Claude (model used) reviewed: 2 rounds, 3 findings fixed, verdict clean.`
+- light mode:      `🔁 Cross-check: Claude (model used) reviewed: light, 1 pass, 2 findings fixed.`
 - fallback:        `🔁 Cross-check: single-vendor (Claude unavailable) — self-reviewed, verdict clean.`
 - not applicable:  `Cross-check: not required` (plan below the danger threshold).
 Be honest: this receipt is *you reporting on yourself* — it is not cryptographic proof the review

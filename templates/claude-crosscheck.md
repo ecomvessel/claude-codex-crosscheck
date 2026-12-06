@@ -33,7 +33,8 @@ vendor's bill, and hundreds of them can use up a weekly allowance in days (a rea
 reviews used a whole week's Codex allowance in 2 days). Never run it in a loop over many small
 changes. If you are about to start many reviews in a row, stop and say so first.
 
-**MODE:** `CROSSCHECK_MODE = full`  ← `full` or `light`. The user can say "light cross-check" for a
+**MODE:**
+`CROSSCHECK_MODE = full`  ← `full` or `light`. The user can say "light cross-check" for a
 single plan.
 - `light`: ONE reviewer pass, no loop, about 15 minutes or 20 tool calls, report up to 5 findings at
   MEDIUM and up. You fix the plan for each finding you accept, say why for any you reject, and go

@@ -66,8 +66,10 @@ Then check it, and start a **new** session in either tool:
 
 `--check` changes nothing and calls no model. It confirms both blocks are installed and current,
 both CLIs are on your PATH, both still support every flag the rules use, and which model each
-reviewer will use (it fails if your Codex model name is not one your Codex lists). Add `--probe` to
-also make one tiny Codex call and confirm the model that really runs; see *Change the model*.
+reviewer will use. It fails if your Codex model name is not one your Codex lists. If that list cannot
+be read, it says so and exits 2 instead of printing "All good" (exit 0 = all good, 1 = a problem, 2 =
+something could not be verified). Add `--probe` to also make one tiny Codex call; see *Change the
+model*.
 
 **Already have your own cross-check rule** (a "Cross-Check" heading you wrote yourself in
 `CLAUDE.md` / `AGENTS.md`)? On a first install the installer leaves that file alone rather than add
@@ -89,7 +91,9 @@ It reviews a **plan, before you build**. It is not a per-diff linter.
 - loops or batches that start many reviews in a row. Every review is a full agent run on the other
   vendor's bill. In one real case, about 400 reviews used up a week's Codex allowance in 2 days.
 
-**Two modes.** Set `CROSSCHECK_MODE` in the installed block (or say "light cross-check" for one plan):
+**Two modes.** Edit the `CROSSCHECK_MODE = full` line in the installed block to `light` (or say "light
+cross-check" for one plan). The same goes for the `MAX_ROUNDS = 6` line (1 to 99). Re-running the
+installer and `./install.sh --check` keep those values; an invalid value is reset to the default:
 
 | Mode | What happens | Good for |
 |---|---|---|
@@ -99,10 +103,11 @@ It reviews a **plan, before you build**. It is not a per-diff linter.
 **Severity floor.** The default is MEDIUM and up (real flaws and missing pieces, no style nitpicks).
 Say "high only" to narrow it further and cut tokens, or "check everything" to widen it.
 
-**Fallback.** If the other CLI is missing, errors twice, or is out of usage allowance, the review is
-done by a fresh Claude subagent that did not write the plan (or a fresh self-review pass where no
-subagent is available), and the receipt says it ran **single-vendor**. The check is never silently
-skipped.
+**Fallback.** If the other CLI is missing, errors twice, or is out of usage allowance, the author
+runs the review itself in a fresh pass, and the receipt says it ran **single-vendor**. In the
+Claude-to-Codex direction that pass is a fresh Claude subagent that did not write the plan, where one
+can be spawned. In the Codex-to-Claude direction it is a fresh self-review pass by Codex. The check is
+never silently skipped.
 
 ## Change the model
 
@@ -131,9 +136,11 @@ changes nothing; use the `--codex-model` / `--claude-model` flags above to pin.
 **See which model actually ran.**
 - `./install.sh --check` prints the model each side will use, and fails if the Codex model name is
   not in your Codex's model list.
-- `./install.sh --check --probe` also makes ONE tiny Codex call and compares the `model:` line it
-  prints with what you configured. A different model means a name that does not exist silently fell
-  back to something else, possibly a pricier model.
+- `./install.sh --check --probe` also makes ONE tiny Codex call. It fails if the call errors or never
+  answers OK (for example a model your account cannot use), and if the `model:` line in the run
+  header differs from what you configured (for example a profile overriding your `model`). Be clear
+  about its limit: that header shows the model Codex was asked to run, so the probe confirms the
+  model you asked for is usable here, but it cannot prove the server did not substitute another one.
 - By hand: `echo "Reply OK" | codex exec --sandbox read-only --skip-git-repo-check -` and read the
   `model:` line in the header. The receipt should name that model, not the one you asked for.
 
@@ -169,8 +176,9 @@ changes nothing; use the `--codex-model` / `--claude-model` flags above to pin.
   not cryptographic proof the review happened. If you need certainty on a given check, watch for the
   actual `codex exec` / `claude -p` call, or ask to see the reviewer's raw output.
 - **Graceful fallback.** If the other CLI is missing, errors out, or is out of allowance, the
-  assistant runs the adversarial review in a fresh pass (a fresh Claude subagent where it can spawn
-  one) and tells you it went single-vendor. It never silently skips the check.
+  author runs the adversarial review itself in a fresh pass (in the Claude-to-Codex direction, a fresh
+  Claude subagent where one can be spawned) and tells you it went single-vendor. It never silently
+  skips the check.
 
 ## What it costs
 
@@ -227,7 +235,7 @@ bounds *writes*, not *what it reads and sends*.
 Because this is an instruction file (not enforced machinery), a half-broken install can fail
 **silently** — nothing errors, the check just never fires. Confirm it works once after installing:
 
-1. Run `./install.sh --check`. It must end with "All good".
+1. Run `./install.sh --check`. It must end with "All good" (exit 0). Exit 2 means something could not be verified.
 2. Start a **new** session in the tool.
 3. Give it a small qualifying plan, e.g. *"Plan a change to an auth or payments file"* (something in
    the "danger or design" trigger).
@@ -243,7 +251,7 @@ guaranteed machinery. What to expect:
 |---|---|---|
 | Other CLI **not installed** | Falls back to single-vendor self-review | Receipt says `single-vendor` |
 | Other CLI **not logged in / errors / out of allowance** | Retries once, then single-vendor fallback | Receipt says `single-vendor` |
-| **Model name in your config does not exist** | Codex can silently use a different model instead of failing | `./install.sh --check` fails; `--check --probe` shows the `model:` line differs from what you set |
+| **Model name in your config does not exist** | Codex can silently use a different model instead of failing | `./install.sh --check` fails when the name is not in your Codex's model list; `--check --probe` fails if the run errors or its header names a different model |
 | Reviewer **hangs** | The #1 cause (Codex waiting on stdin) is fixed by feeding the prompt from a file. Otherwise the rule tells the assistant to use a 10-minute shell timeout, then treat a timeout as a failed round → fallback | Receipt says `single-vendor` (may be slow) |
 | Review **cut off at 2 minutes** | Claude Code's Bash tool defaults to a 2-minute limit; the rule tells Claude to use the 10-minute maximum, since real reviews take 1–10 minutes | Normal receipt |
 | Run **outside a git repo** | `--skip-git-repo-check` is always passed (harmless in a read-only sandbox) | Normal receipt |
